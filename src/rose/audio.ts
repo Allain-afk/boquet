@@ -33,9 +33,14 @@ export const BEATS_PER_BAR = 4;
 export const BEAT_SECONDS = 60 / TEMPO_BPM; // 0.9375s
 export const BAR_SECONDS = BEAT_SECONDS * BEATS_PER_BAR; // 3.75s
 
-const MASTER_ACTIVE_GAIN = 0.34;
+const MASTER_ACTIVE_GAIN = 0.72;
 const LOOKAHEAD_MS = 120;
 const SCHEDULE_AHEAD_SEC = 0.38;
+
+// Tiny 1-sample silent WAV data URI used once on tap to switch older iOS Safari/WebViews
+// from the muted "ambient" route to the active "playback" audio session.
+const SILENT_WAV_DATA_URI =
+  'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
 
 export function midiToHz(midi: number): number {
   return 440 * Math.pow(2, (midi - 69) / 12);
@@ -206,10 +211,10 @@ export const ROMANTIC_SCORE: ReadonlyArray<ScoreBar> = [
 ];
 
 /**
- * Generates a velvety 2.8s stereo warm-hall impulse response procedurally.
+ * Generates a velvety 2.0s stereo warm-hall impulse response procedurally.
  */
 function createWarmReverbBuffer(ctx: AudioContext): AudioBuffer {
-  const duration = 2.8;
+  const duration = 2.0;
   const length = Math.floor(ctx.sampleRate * duration);
   const buffer = ctx.createBuffer(2, length, ctx.sampleRate);
 
@@ -249,6 +254,8 @@ export class RoseAudio {
   private padOscRoot: OscillatorNode | null = null;
   private padOscFifth: OscillatorNode | null = null;
   private padGain: GainNode | null = null;
+  private unlockAudioEl: HTMLAudioElement | null = null;
+  private readonly handleVisibilityChange: () => void;
 
   private schedulerTimer: number | null = null;
   private nextBarTime = 0;
@@ -258,8 +265,66 @@ export class RoseAudio {
   private muted = false;
   private disposed = false;
 
+  constructor() {
+    this.handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        this.resumeIfNeeded();
+      }
+    };
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', this.handleVisibilityChange);
+    }
+  }
+
+  private enablePlaybackAudioSession(): void {
+    // iOS 17+ Safari AudioSession API (bypasses hardware silent switch for intentional playback)
+    try {
+      const nav = navigator as Navigator & { audioSession?: { type: string } };
+      if (nav.audioSession) {
+        nav.audioSession.type = 'playback';
+      }
+    } catch {
+      // Ignore unsupported environments
+    }
+
+    // Older iOS Safari & in-app WebViews: play a 1-sample silent HTML5 audio clip inside the tap gesture
+    try {
+      if (!this.unlockAudioEl) {
+        const el = document.createElement('audio');
+        el.src = SILENT_WAV_DATA_URI;
+        el.preload = 'auto';
+        el.setAttribute('playsinline', '');
+        el.setAttribute('webkit-playsinline', '');
+        el.volume = 0.01;
+        this.unlockAudioEl = el;
+      }
+      const p = this.unlockAudioEl.play();
+      if (p && typeof p.catch === 'function') {
+        void p.catch(() => {
+          // Ignore if browser rejects silently
+        });
+      }
+    } catch {
+      // Ignore errors cleanly
+    }
+  }
+
+  private playSilentUnlockBuffer(ctx: AudioContext): void {
+    try {
+      const buffer = ctx.createBuffer(1, 1, 22050);
+      const src = ctx.createBufferSource();
+      src.buffer = buffer;
+      src.connect(ctx.destination);
+      src.start(0);
+    } catch {
+      // Ignore errors cleanly
+    }
+  }
+
   public unlockAndStart(): void {
     if (this.disposed) return;
+
+    this.enablePlaybackAudioSession();
 
     if (!this.ctx) {
       const AudioCtx =
@@ -273,27 +338,43 @@ export class RoseAudio {
         return;
       }
 
+      // Immediately resume & trigger a 1-sample buffer inside the synchronous user gesture
+      this.playSilentUnlockBuffer(this.ctx);
+      if (this.ctx.state !== 'running') {
+        void this.ctx
+          .resume()
+          .then(() => {
+            if (!this.disposed && !this.muted) {
+              this.applyGainTarget(MASTER_ACTIVE_GAIN, 1.4);
+              this.scheduleAhead();
+            }
+          })
+          .catch(() => {
+            // Ignore autoplay rejection silently
+          });
+      }
+
       // Master chain: (dry + warm reverb) -> warmthFilter -> compressor -> masterGain -> speakers
       const master = this.ctx.createGain();
       master.gain.setValueAtTime(0.0001, this.ctx.currentTime);
 
       const compressor = this.ctx.createDynamicsCompressor();
-      compressor.threshold.setValueAtTime(-16, this.ctx.currentTime);
-      compressor.knee.setValueAtTime(20, this.ctx.currentTime);
-      compressor.ratio.setValueAtTime(3.2, this.ctx.currentTime);
-      compressor.attack.setValueAtTime(0.015, this.ctx.currentTime);
-      compressor.release.setValueAtTime(0.28, this.ctx.currentTime);
+      compressor.threshold.setValueAtTime(-12, this.ctx.currentTime);
+      compressor.knee.setValueAtTime(18, this.ctx.currentTime);
+      compressor.ratio.setValueAtTime(3.5, this.ctx.currentTime);
+      compressor.attack.setValueAtTime(0.012, this.ctx.currentTime);
+      compressor.release.setValueAtTime(0.24, this.ctx.currentTime);
 
       const warmthFilter = this.ctx.createBiquadFilter();
       warmthFilter.type = 'lowpass';
-      warmthFilter.frequency.setValueAtTime(1450, this.ctx.currentTime);
+      warmthFilter.frequency.setValueAtTime(1850, this.ctx.currentTime);
       warmthFilter.Q.setValueAtTime(0.55, this.ctx.currentTime);
 
       const dryBus = this.ctx.createGain();
-      dryBus.gain.setValueAtTime(0.76, this.ctx.currentTime);
+      dryBus.gain.setValueAtTime(0.84, this.ctx.currentTime);
 
       const wetBus = this.ctx.createGain();
-      wetBus.gain.setValueAtTime(0.42, this.ctx.currentTime);
+      wetBus.gain.setValueAtTime(0.38, this.ctx.currentTime);
 
       const convolver = this.ctx.createConvolver();
       convolver.buffer = createWarmReverbBuffer(this.ctx);
@@ -308,11 +389,11 @@ export class RoseAudio {
 
       // Subtle breathing bass/fifth pad cushion gliding between chord roots
       const padGain = this.ctx.createGain();
-      padGain.gain.setValueAtTime(0.065, this.ctx.currentTime);
+      padGain.gain.setValueAtTime(0.095, this.ctx.currentTime);
 
       const padFilter = this.ctx.createBiquadFilter();
       padFilter.type = 'lowpass';
-      padFilter.frequency.setValueAtTime(320, this.ctx.currentTime);
+      padFilter.frequency.setValueAtTime(420, this.ctx.currentTime);
       padFilter.Q.setValueAtTime(0.5, this.ctx.currentTime);
 
       const padRoot = this.ctx.createOscillator();
@@ -324,7 +405,7 @@ export class RoseAudio {
       padFifth.frequency.setValueAtTime(midiToHz(ROMANTIC_SCORE[0].padFifth) * 1.0012, this.ctx.currentTime);
 
       const fifthAtten = this.ctx.createGain();
-      fifthAtten.gain.setValueAtTime(0.42, this.ctx.currentTime);
+      fifthAtten.gain.setValueAtTime(0.46, this.ctx.currentTime);
 
       padRoot.connect(padFilter);
       padFifth.connect(fifthAtten);
@@ -348,17 +429,43 @@ export class RoseAudio {
       this.barIndex = 0;
       this.lastPadBar = -1;
       this.nextBarTime = this.ctx.currentTime + 0.08;
+    } else if (this.ctx.state !== 'running') {
+      this.playSilentUnlockBuffer(this.ctx);
+      void this.ctx
+        .resume()
+        .then(() => {
+          if (!this.disposed && !this.muted) {
+            this.applyGainTarget(MASTER_ACTIVE_GAIN, 0.8);
+            this.scheduleAhead();
+          }
+        })
+        .catch(() => {
+          // Ignore autoplay rejection silently
+        });
     }
 
-    if (this.ctx.state === 'suspended') {
-      void this.ctx.resume().catch(() => {
-        // Ignore autoplay rejection silently
-      });
-    }
-
-    this.applyGainTarget(this.muted ? 0.0 : MASTER_ACTIVE_GAIN, 1.8);
+    this.applyGainTarget(this.muted ? 0.0 : MASTER_ACTIVE_GAIN, 1.4);
     this.startScheduler();
     this.scheduleAhead();
+  }
+
+  public resumeIfNeeded(): void {
+    if (this.disposed || !this.started || this.muted || !this.ctx) return;
+    if (this.ctx.state !== 'running') {
+      this.enablePlaybackAudioSession();
+      this.playSilentUnlockBuffer(this.ctx);
+      void this.ctx
+        .resume()
+        .then(() => {
+          if (!this.disposed && !this.muted) {
+            this.applyGainTarget(MASTER_ACTIVE_GAIN, 0.6);
+            this.scheduleAhead();
+          }
+        })
+        .catch(() => {
+          // Ignore silently
+        });
+    }
   }
 
   public setMuted(muted: boolean): void {
@@ -370,10 +477,10 @@ export class RoseAudio {
   public setBloomLevel(bloom: number): void {
     if (!this.ctx || !this.warmthFilter || !this.padGain || this.disposed) return;
     const clamped = Math.max(0, Math.min(1, bloom));
-    // Warm felt tone opens delicately as the bouquet unfolds
-    const cutoff = 1280 + clamped * 920;
+    // Warm felt tone opens delicately as the bouquet unfolds (bright enough for phone speakers)
+    const cutoff = 1650 + clamped * 1000;
     this.warmthFilter.frequency.setTargetAtTime(cutoff, this.ctx.currentTime, 0.4);
-    this.padGain.gain.setTargetAtTime(0.05 + clamped * 0.032, this.ctx.currentTime, 0.5);
+    this.padGain.gain.setTargetAtTime(0.08 + clamped * 0.045, this.ctx.currentTime, 0.5);
   }
 
   public onReplay(): void {
@@ -383,7 +490,7 @@ export class RoseAudio {
     this.lastPadBar = -1;
     this.nextBarTime = this.ctx.currentTime + 0.35;
     if (this.warmthFilter && !this.muted) {
-      this.warmthFilter.frequency.setTargetAtTime(1250, this.ctx.currentTime, 0.35);
+      this.warmthFilter.frequency.setTargetAtTime(1650, this.ctx.currentTime, 0.35);
     }
     this.scheduleAhead();
   }
@@ -468,16 +575,16 @@ export class RoseAudio {
     const voiceOut = ctx.createGain();
 
     const v = Math.max(0.05, Math.min(1, velocity));
-    const peak = role === 'melody' ? v * 0.25 : role === 'sparkle' ? v * 0.16 : v * 0.18;
+    const peak = role === 'melody' ? v * 0.38 : role === 'sparkle' ? v * 0.22 : v * 0.24;
     const attack = role === 'sparkle' ? 0.022 : 0.015;
     const releaseTail = role === 'harmony' ? 1.55 : role === 'sparkle' ? 1.85 : 1.35;
     const totalEnd = startTime + durationSec + releaseTail;
 
-    // Velocity-mapped per-note low-pass filter so soft notes sound warmly felted
+    // Velocity-mapped per-note low-pass filter so soft notes sound warmly felted yet clear on phone speakers
     const noteFilter = ctx.createBiquadFilter();
     noteFilter.type = 'lowpass';
-    const baseCut = role === 'sparkle' ? 1850 : role === 'harmony' ? 920 : 1380;
-    noteFilter.frequency.setValueAtTime(Math.min(2200, baseCut * (0.6 + 0.55 * v)), startTime);
+    const baseCut = role === 'sparkle' ? 2450 : role === 'harmony' ? 1280 : 1850;
+    noteFilter.frequency.setValueAtTime(Math.min(2850, baseCut * (0.68 + 0.55 * v)), startTime);
     noteFilter.Q.setValueAtTime(0.45, startTime);
 
     // Envelopes
@@ -487,11 +594,11 @@ export class RoseAudio {
     gFund.gain.exponentialRampToValueAtTime(0.0001, totalEnd);
 
     g2.gain.setValueAtTime(0.0001, startTime);
-    g2.gain.linearRampToValueAtTime(role === 'sparkle' ? 0.22 : 0.17, startTime + attack);
+    g2.gain.linearRampToValueAtTime(role === 'sparkle' ? 0.28 : 0.24, startTime + attack);
     g2.gain.exponentialRampToValueAtTime(0.0001, startTime + durationSec * 0.5 + 0.35);
 
     g3.gain.setValueAtTime(0.0001, startTime);
-    g3.gain.linearRampToValueAtTime(role === 'sparkle' ? 0.08 : 0.04, startTime + attack);
+    g3.gain.linearRampToValueAtTime(role === 'sparkle' ? 0.11 : 0.075, startTime + attack);
     g3.gain.exponentialRampToValueAtTime(0.0001, startTime + durationSec * 0.32 + 0.18);
 
     voiceOut.gain.setValueAtTime(peak, startTime);
@@ -550,11 +657,15 @@ export class RoseAudio {
 
   public dispose(): void {
     this.disposed = true;
+    if (typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', this.handleVisibilityChange);
+    }
     if (this.schedulerTimer !== null) {
       window.clearInterval(this.schedulerTimer);
       this.schedulerTimer = null;
     }
     try {
+      this.unlockAudioEl?.pause();
       this.padOscRoot?.stop();
       this.padOscFifth?.stop();
       if (this.ctx && this.ctx.state !== 'closed') {
@@ -563,6 +674,7 @@ export class RoseAudio {
     } catch {
       // Ignore cleanup errors
     }
+    this.unlockAudioEl = null;
     this.padOscRoot = null;
     this.padOscFifth = null;
     this.padGain = null;

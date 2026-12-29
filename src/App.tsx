@@ -48,23 +48,31 @@ export function App() {
   useEffect(() => {
     if (!opened) return;
     bumpControlsActivity();
-    const onMove = () => bumpControlsActivity();
+    const onMove = () => {
+      bumpControlsActivity();
+      if (!muted) {
+        audioRef.current?.resumeIfNeeded();
+      }
+    };
     window.addEventListener('pointerdown', onMove, { passive: true });
+    window.addEventListener('touchstart', onMove, { passive: true });
     return () => {
       window.removeEventListener('pointerdown', onMove);
+      window.removeEventListener('touchstart', onMove);
       if (idleTimerRef.current !== null) {
         window.clearTimeout(idleTimerRef.current);
       }
     };
-  }, [opened, bumpControlsActivity]);
+  }, [opened, muted, bumpControlsActivity]);
 
   const handleOpen = useCallback((e: MouseEvent<HTMLButtonElement>) => {
-    e.currentTarget.blur();
-    setOpened(true);
+    // Unlock audio FIRST synchronously inside the user tap gesture (critical for iOS Safari / mobile WebViews)
     audioRef.current?.unlockAndStart();
     if (muted) {
       audioRef.current?.setMuted(true);
     }
+    e.currentTarget.blur();
+    setOpened(true);
     sceneRef.current?.start();
     bumpControlsActivity();
   }, [muted, bumpControlsActivity]);
@@ -82,6 +90,9 @@ export function App() {
   const handleToggleMute = useCallback(() => {
     setMuted((prev) => {
       const next = !prev;
+      if (!next) {
+        audioRef.current?.unlockAndStart();
+      }
       audioRef.current?.setMuted(next);
       return next;
     });
