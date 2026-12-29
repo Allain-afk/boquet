@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
 import { CodeInspector } from './components/CodeInspector';
-import { buildSurfaceCorpus, resolveConfig } from './config';
+import { buildSurfaceCorpus, pickRandomQuote, resolveConfig } from './config';
 import { RoseAudio } from './rose/audio';
 import { RoseScene, type RoseSceneHandle } from './rose/RoseScene';
 import type { RosePhase, RoseTimelineSnapshot } from './rose/renderer';
@@ -19,6 +19,11 @@ export function App() {
   const [dedicationVisible, setDedicationVisible] = useState(false);
   const [orbitHintVisible, setOrbitHintVisible] = useState(false);
   const [glyphCount, setGlyphCount] = useState(62000);
+  const [activeCaption, setActiveCaption] = useState<{ title: string; note: string }>(() => ({
+    title: config.dedicationTitle,
+    note: config.dedicationNote,
+  }));
+  const [quoteFading, setQuoteFading] = useState(false);
   const [telemetry, setTelemetry] = useState<{ bloom: number; elapsed: number }>({
     bloom: 0,
     elapsed: 0,
@@ -77,15 +82,44 @@ export function App() {
     bumpControlsActivity();
   }, [muted, bumpControlsActivity]);
 
+  useEffect(() => {
+    if (!opened || !dedicationVisible || config.hasCustomDedication) return;
+    let swapTimer: number | null = null;
+    const intervalId = window.setInterval(() => {
+      setQuoteFading(true);
+      swapTimer = window.setTimeout(() => {
+        setActiveCaption((prev) => {
+          const next = pickRandomQuote(prev.title);
+          return { title: `“${next.text}”`, note: `— ${next.author}` };
+        });
+        setQuoteFading(false);
+      }, 600);
+    }, 10000);
+
+    return () => {
+      window.clearInterval(intervalId);
+      if (swapTimer !== null) {
+        window.clearTimeout(swapTimer);
+      }
+    };
+  }, [opened, dedicationVisible, config.hasCustomDedication]);
+
   const handleReplay = useCallback(() => {
     setDedicationVisible(false);
     setOrbitHintVisible(false);
+    setQuoteFading(false);
     setPhase('grow_stem');
     setTelemetry({ bloom: 0, elapsed: 0 });
+    if (!config.hasCustomDedication) {
+      setActiveCaption((prev) => {
+        const next = pickRandomQuote(prev.title);
+        return { title: `“${next.text}”`, note: `— ${next.author}` };
+      });
+    }
     audioRef.current?.onReplay();
     sceneRef.current?.replay();
     bumpControlsActivity();
-  }, [bumpControlsActivity]);
+  }, [bumpControlsActivity, config.hasCustomDedication]);
 
   const handleToggleMute = useCallback(() => {
     setMuted((prev) => {
@@ -166,32 +200,44 @@ export function App() {
         </div>
       </div>
 
-      {/* Quiet Dedication Caption (fades in after bloom completes, never covers petals) */}
+      {/* Soft bottom scrim so quote stays crisp over the cut stems */}
       <div
-        className={`pointer-events-none fixed inset-x-0 z-20 flex flex-col items-center px-6 text-center transition-all duration-[1400ms] ease-out ${
-          opened && dedicationVisible
+        aria-hidden="true"
+        className={`pointer-events-none fixed inset-x-0 bottom-0 z-[15] h-44 bg-gradient-to-t from-[#050505]/92 via-[#050505]/52 to-transparent transition-opacity duration-[1200ms] ${
+          opened && dedicationVisible && !codeOpen ? 'opacity-100' : 'opacity-0'
+        }`}
+      />
+
+      {/* Quiet Dedication Caption (fades in after bloom completes, rotates every 10s) */}
+      <div
+        className={`pointer-events-none fixed inset-x-0 z-20 flex flex-col items-center px-6 text-center transition-all duration-700 ease-out ${
+          opened && dedicationVisible && !quoteFading
             ? codeOpen
               ? 'hidden opacity-0 sm:flex sm:translate-y-0 sm:opacity-90'
               : 'translate-y-0 opacity-100'
-            : 'translate-y-2 opacity-0'
+            : opened && dedicationVisible && quoteFading
+              ? codeOpen
+                ? 'hidden opacity-0 sm:flex sm:translate-y-1 sm:opacity-0'
+                : 'translate-y-1 opacity-0'
+              : 'translate-y-2 opacity-0'
         }`}
         style={dedicationBottomStyle}
       >
         <p
-          className="max-w-md font-normal tracking-[0.06em] text-[#f6dce4]/92"
+          className="max-w-lg font-normal leading-relaxed tracking-[0.04em] text-[#f6dce4]/94"
           style={{
-            fontSize: 'clamp(0.86rem, 0.78rem + 0.35vw, 1.05rem)',
-            textShadow: '0 1px 18px rgba(5, 5, 5, 0.88)',
+            fontSize: 'clamp(0.84rem, 0.76rem + 0.34vw, 1.02rem)',
+            textShadow: '0 2px 20px rgba(5, 5, 5, 0.96)',
           }}
         >
-          {config.dedicationTitle}
+          {activeCaption.title}
         </p>
-        {config.dedicationNote && (
+        {activeCaption.note && (
           <p
-            className="mt-1.5 max-w-md text-[12px] tracking-[0.04em] text-[#d796aa]/78"
-            style={{ textShadow: '0 1px 16px rgba(5, 5, 5, 0.9)' }}
+            className="mt-1.5 max-w-md text-[12px] tracking-[0.08em] text-[#d796aa]/86"
+            style={{ textShadow: '0 2px 16px rgba(5, 5, 5, 0.96)' }}
           >
-            {config.dedicationNote}
+            {activeCaption.note}
           </p>
         )}
         {config.signature && (
