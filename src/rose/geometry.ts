@@ -1363,9 +1363,12 @@ function buildFillerTwigStem(
  *  - 6 Dusty Periwinkle-Lavender spiral floret spikes (`paletteId = 1`)
  *  - 7 Airy Baby's-Breath pearl branching clouds (`paletteId = 2`)
  */
-export function buildBouquetFillers(isMobile: boolean): FillerGlyphPoint[] {
+export type PerformanceTier = 'desktop' | 'mobile-high' | 'mobile-low';
+
+export function buildBouquetFillers(tier: PerformanceTier | boolean): FillerGlyphPoint[] {
   const rand = createFillerPrng(987654321);
-  const scaleDensity = isMobile ? 0.5 : 1.0;
+  const scaleDensity =
+    tier === 'mobile-low' ? 0.3 : tier === 'mobile-high' || tier === true ? 0.44 : 1.0;
   const out: FillerGlyphPoint[] = [];
 
   const pushPoint = (

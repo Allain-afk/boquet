@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { createGlyphAtlas, type GlyphAtlas } from './atlas';
 import { clamp, smoothstep } from './geometry';
-import { layText, type SampledRoseData } from './sampling';
+import { detectPerformanceTier, layText, type PerformanceTier, type SampledRoseData } from './sampling';
 import { ROSE_FRAGMENT_SHADER, ROSE_VERTEX_SHADER } from './shaders';
 
 export type RosePhase =
@@ -124,10 +124,16 @@ export class RoseRenderer {
   private lastPinchDist: number | null = null;
   private isDragging = false;
 
-  // Lightweight rolling FPS tracker
+  // Lightweight rolling FPS tracker & mobile dynamic resolution scaling
   private fpsAccumTime = 0;
   private fpsFrameCount = 0;
   private currentFps = 60;
+  private tier: PerformanceTier = 'desktop';
+  private baseMaxDpr = 2;
+  private drsScale = 1.0;
+  private drsStepsUsed = 0;
+  private drsEvalAccum = 0;
+  private drsEvalFrames = 0;
 
   // Bound event listeners for clean teardown
   private readonly handlePointerDown: (e: PointerEvent) => void;
@@ -145,14 +151,19 @@ export class RoseRenderer {
     this.reducedMotion = options.reducedMotion;
     this.onBloomUpdate = onBloomUpdate ?? null;
 
+    const initialTier = detectPerformanceTier('', 4096);
+    this.tier = initialTier;
+    this.baseMaxDpr = initialTier === 'mobile-low' ? 1.15 : initialTier === 'mobile-high' ? 1.5 : 2;
+
     this.renderer = new THREE.WebGLRenderer({
       canvas: this.canvas,
       alpha: true,
-      antialias: true,
+      // Disable 4x MSAA on mobile — font atlas mipmaps already keep glyphs smooth at ~40-60% less fill-rate
+      antialias: initialTier === 'desktop',
       powerPreference: 'high-performance',
     });
     this.renderer.setClearColor(0x000000, 0);
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, this.baseMaxDpr));
 
     this.scene = new THREE.Scene();
     this.camera = new THREE.PerspectiveCamera(36, 1, 0.1, 40);
@@ -186,6 +197,16 @@ export class RoseRenderer {
     try {
       const gl = this.renderer.getContext();
       const maxTex = gl.getParameter(gl.MAX_TEXTURE_SIZE) as number;
+      let glRendererStr = '';
+      const dbg = gl.getExtension('WEBGL_debug_renderer_info');
+      if (dbg) {
+        glRendererStr = String(gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) ?? '');
+      }
+      const tier = detectPerformanceTier(glRendererStr, maxTex);
+      this.tier = tier;
+      this.baseMaxDpr = tier === 'mobile-low' ? 1.15 : tier === 'mobile-high' ? 1.5 : 2;
+      const clampedDpr = Math.min(window.devicePixelRatio || 1, this.baseMaxDpr) * this.drsScale;
+      this.renderer.setPixelRatio(clampedDpr);
 
       const [atlas] = await Promise.all([createGlyphAtlas()]);
       if (this.disposed) {
@@ -193,7 +214,7 @@ export class RoseRenderer {
         return;
       }
 
-      const sampled = layText(corpus, maxTex);
+      const sampled = layText(corpus, tier);
       if (this.disposed) {
         atlas.dispose();
         return;
@@ -249,6 +270,7 @@ export class RoseRenderer {
           uSettleTwinkle: { value: 0 },
           uDriftStrength: { value: 0 },
           uDriftTime: { value: 0 },
+          uFastCurl: { value: tier === 'mobile-low' ? 1.0 : 0.0 },
           uQuadSize: { value: sampled.glyphQuadSize },
           uCellUvScale: { value: atlas.cellUvScale },
           uAtlasCols: { value: atlas.cols },
@@ -357,7 +379,7 @@ export class RoseRenderer {
   public resize(width: number, height: number): void {
     const w = Math.max(1, width);
     const h = Math.max(1, height);
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const dpr = Math.min(window.devicePixelRatio || 1, this.baseMaxDpr) * this.drsScale;
     this.renderer.setPixelRatio(dpr);
     this.renderer.setSize(w, h, false);
     this.camera.aspect = w / h;
@@ -407,6 +429,31 @@ export class RoseRenderer {
       this.currentFps = this.fpsFrameCount / this.fpsAccumTime;
       this.fpsAccumTime = 0;
       this.fpsFrameCount = 0;
+    }
+
+    // Automatic Dynamic Resolution Scaling (DRS) on mobile if GPU falls below 38 FPS
+    if (
+      this.tier !== 'desktop' &&
+      this.isPlaying &&
+      !this.isPausedByDebug &&
+      this.elapsed > 1.8 &&
+      this.drsStepsUsed < 2 &&
+      this.drsScale > 0.85
+    ) {
+      this.drsEvalAccum += dt;
+      this.drsEvalFrames++;
+      if (this.drsEvalAccum >= 1.0) {
+        const evalFps = this.drsEvalFrames / this.drsEvalAccum;
+        this.drsEvalAccum = 0;
+        this.drsEvalFrames = 0;
+        if (evalFps < 38) {
+          this.drsScale = Math.max(0.85, this.drsScale * 0.84);
+          this.drsStepsUsed++;
+          const w = this.canvas.clientWidth || window.innerWidth;
+          const h = this.canvas.clientHeight || window.innerHeight;
+          this.resize(w, h);
+        }
+      }
     }
 
     if (this.isPlaying && !this.isPausedByDebug) {

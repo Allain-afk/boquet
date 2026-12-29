@@ -19,8 +19,11 @@ import {
   buildBouquetParts,
   clamp,
   lerp,
+  type PerformanceTier,
   type SurfaceGrid,
 } from './geometry';
+
+export type { PerformanceTier };
 
 export const ADVANCE = 0.66;
 export const LEADING = 0.86;
@@ -39,6 +42,7 @@ export interface SampledRoseData {
   glyphQuadSize: number;
   charSize: number;
   isMobileDensity: boolean;
+  tier: PerformanceTier;
   shapeLabel: string;
   partCounts: Record<number, number>;
 }
@@ -149,19 +153,40 @@ function sampleGridBilinear(
   outNorm[2] = nz / len;
 }
 
-function detectMobileDensity(maxTextureSize: number): boolean {
-  if (maxTextureSize < 4096) return true;
-  if (typeof window === 'undefined') return false;
+const LOW_END_GPU_RE =
+  /mali-g5|mali-g3|mali-t|adreno.*(5\d\d|61\d|62\d|63\d)|powervr|swiftshader/i;
+
+export function detectPerformanceTier(glRenderer = '', maxTextureSize = 4096): PerformanceTier {
+  if (typeof window === 'undefined') {
+    return maxTextureSize < 4096 ? 'mobile-low' : 'desktop';
+  }
+
   const isNarrow = window.innerWidth <= 768;
   const isCoarse =
     typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches;
   const isMobileUA = /iPhone|iPad|iPod|Android/i.test(navigator.userAgent);
-  return isNarrow || isCoarse || isMobileUA;
+  const isMobile = isNarrow || isCoarse || isMobileUA || maxTextureSize < 4096;
+  if (!isMobile) return 'desktop';
+
+  const cores = typeof navigator.hardwareConcurrency === 'number' ? navigator.hardwareConcurrency : 8;
+  const mem = (navigator as Navigator & { deviceMemory?: number }).deviceMemory;
+  const lowMem = typeof mem === 'number' && mem <= 4;
+  const lowGpu = glRenderer.length > 0 && LOW_END_GPU_RE.test(glRenderer);
+
+  if (maxTextureSize < 4096 || cores <= 4 || lowMem || lowGpu) {
+    return 'mobile-low';
+  }
+  return 'mobile-high';
 }
 
-export function layText(corpus: string, maxTextureSize = 4096): SampledRoseData {
-  const isMobileDensity = detectMobileDensity(maxTextureSize);
-  const targetCount = isMobileDensity ? 27500 : 55000;
+export function layText(
+  corpus: string,
+  tierOrMaxTex: PerformanceTier | number = 4096
+): SampledRoseData {
+  const tier: PerformanceTier =
+    typeof tierOrMaxTex === 'string' ? tierOrMaxTex : detectPerformanceTier('', tierOrMaxTex);
+  const isMobileDensity = tier !== 'desktop';
+  const targetCount = tier === 'mobile-low' ? 13500 : tier === 'mobile-high' ? 21000 : 55000;
 
   const items = buildBouquetParts();
 
@@ -347,7 +372,7 @@ export function layText(corpus: string, maxTextureSize = 4096): SampledRoseData 
   }
 
   // Append volumetric florist filler florets (solidago, periwinkle-lavender spikes, baby's-breath clouds)
-  const fillers = buildBouquetFillers(isMobileDensity);
+  const fillers = buildBouquetFillers(tier);
   for (let i = 0; i < fillers.length; i++) {
     const fp = fillers[i];
     const useLacy = fp.preferLacyChar && rand() < 0.65;
@@ -366,7 +391,9 @@ export function layText(corpus: string, maxTextureSize = 4096): SampledRoseData 
   }
 
   const glyphCount = partMetaArr.length / 4;
-  const glyphQuadSize = charSize * (isMobileDensity ? 1.28 : 1.2);
+  // Slightly larger crisp glyphs on mobile preserve lush velvety coverage with far less overdraw
+  const quadScale = tier === 'mobile-low' ? 1.36 : tier === 'mobile-high' ? 1.3 : 1.2;
+  const glyphQuadSize = charSize * quadScale;
 
   return {
     pos0: new Float32Array(pos0Arr),
@@ -380,6 +407,7 @@ export function layText(corpus: string, maxTextureSize = 4096): SampledRoseData 
     glyphQuadSize,
     charSize,
     isMobileDensity,
+    tier,
     shapeLabel: `[${glyphCount}×3]`,
     partCounts,
   };

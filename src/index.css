@@ -60,6 +60,12 @@
   opacity: 0.032;
 }
 
+@media (pointer: coarse) {
+  .rose-grain {
+    display: none;
+  }
+}
+
 @keyframes rosePulse {
   0%, 100% {
     opacity: 0.52;

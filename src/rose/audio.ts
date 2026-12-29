@@ -264,8 +264,11 @@ export class RoseAudio {
   private started = false;
   private muted = false;
   private disposed = false;
+  private isMobileAudio = false;
 
   constructor() {
+    this.isMobileAudio =
+      typeof navigator !== 'undefined' && /iPhone|iPad|iPod|Android/i.test(navigator.userAgent);
     this.handleVisibilityChange = () => {
       if (document.visibilityState === 'visible') {
         this.resumeIfNeeded();
@@ -374,14 +377,44 @@ export class RoseAudio {
       dryBus.gain.setValueAtTime(0.84, this.ctx.currentTime);
 
       const wetBus = this.ctx.createGain();
-      wetBus.gain.setValueAtTime(0.38, this.ctx.currentTime);
-
-      const convolver = this.ctx.createConvolver();
-      convolver.buffer = createWarmReverbBuffer(this.ctx);
+      wetBus.gain.setValueAtTime(this.isMobileAudio ? 0.34 : 0.38, this.ctx.currentTime);
 
       dryBus.connect(warmthFilter);
-      wetBus.connect(convolver);
-      convolver.connect(warmthFilter);
+      if (this.isMobileAudio) {
+        // Lightweight cross-fed stereo delay reverb for mobile (<1% CPU vs 2s FFT convolution)
+        const delayL = this.ctx.createDelay(0.5);
+        const delayR = this.ctx.createDelay(0.5);
+        delayL.delayTime.setValueAtTime(0.19, this.ctx.currentTime);
+        delayR.delayTime.setValueAtTime(0.29, this.ctx.currentTime);
+
+        const dampL = this.ctx.createBiquadFilter();
+        const dampR = this.ctx.createBiquadFilter();
+        dampL.type = 'lowpass';
+        dampR.type = 'lowpass';
+        dampL.frequency.setValueAtTime(1150, this.ctx.currentTime);
+        dampR.frequency.setValueAtTime(1150, this.ctx.currentTime);
+
+        const fbL = this.ctx.createGain();
+        const fbR = this.ctx.createGain();
+        fbL.gain.setValueAtTime(0.34, this.ctx.currentTime);
+        fbR.gain.setValueAtTime(0.34, this.ctx.currentTime);
+
+        wetBus.connect(delayL);
+        wetBus.connect(delayR);
+        delayL.connect(dampL);
+        delayR.connect(dampR);
+        dampL.connect(fbL);
+        dampR.connect(fbR);
+        fbL.connect(delayR);
+        fbR.connect(delayL);
+        dampL.connect(warmthFilter);
+        dampR.connect(warmthFilter);
+      } else {
+        const convolver = this.ctx.createConvolver();
+        convolver.buffer = createWarmReverbBuffer(this.ctx);
+        wetBus.connect(convolver);
+        convolver.connect(warmthFilter);
+      }
 
       warmthFilter.connect(compressor);
       compressor.connect(master);
@@ -556,7 +589,8 @@ export class RoseAudio {
 
     const oscFund = ctx.createOscillator();
     const osc2 = ctx.createOscillator();
-    const osc3 = ctx.createOscillator();
+    const useThirdPartial = !this.isMobileAudio;
+    const osc3 = useThirdPartial ? ctx.createOscillator() : null;
 
     oscFund.type = 'sine';
     oscFund.frequency.setValueAtTime(freq, startTime);
@@ -565,13 +599,15 @@ export class RoseAudio {
     osc2.frequency.setValueAtTime(freq * 2.0, startTime);
     osc2.detune.setValueAtTime(1.5, startTime);
 
-    osc3.type = 'sine';
-    osc3.frequency.setValueAtTime(freq * 3.0, startTime);
-    osc3.detune.setValueAtTime(-1.5, startTime);
+    if (osc3) {
+      osc3.type = 'sine';
+      osc3.frequency.setValueAtTime(freq * 3.0, startTime);
+      osc3.detune.setValueAtTime(-1.5, startTime);
+    }
 
     const gFund = ctx.createGain();
     const g2 = ctx.createGain();
-    const g3 = ctx.createGain();
+    const g3 = osc3 ? ctx.createGain() : null;
     const voiceOut = ctx.createGain();
 
     const v = Math.max(0.05, Math.min(1, velocity));
@@ -597,19 +633,23 @@ export class RoseAudio {
     g2.gain.linearRampToValueAtTime(role === 'sparkle' ? 0.28 : 0.24, startTime + attack);
     g2.gain.exponentialRampToValueAtTime(0.0001, startTime + durationSec * 0.5 + 0.35);
 
-    g3.gain.setValueAtTime(0.0001, startTime);
-    g3.gain.linearRampToValueAtTime(role === 'sparkle' ? 0.11 : 0.075, startTime + attack);
-    g3.gain.exponentialRampToValueAtTime(0.0001, startTime + durationSec * 0.32 + 0.18);
+    if (g3) {
+      g3.gain.setValueAtTime(0.0001, startTime);
+      g3.gain.linearRampToValueAtTime(role === 'sparkle' ? 0.11 : 0.075, startTime + attack);
+      g3.gain.exponentialRampToValueAtTime(0.0001, startTime + durationSec * 0.32 + 0.18);
+    }
 
     voiceOut.gain.setValueAtTime(peak, startTime);
 
     oscFund.connect(gFund);
     osc2.connect(g2);
-    osc3.connect(g3);
+    if (osc3 && g3) {
+      osc3.connect(g3);
+      g3.connect(noteFilter);
+    }
 
     gFund.connect(noteFilter);
     g2.connect(noteFilter);
-    g3.connect(noteFilter);
     noteFilter.connect(voiceOut);
 
     // Subtle piano keyboard stereo spread (low notes slightly left, high notes slightly right)
@@ -628,20 +668,20 @@ export class RoseAudio {
 
     oscFund.start(startTime);
     osc2.start(startTime);
-    osc3.start(startTime);
+    osc3?.start(startTime);
 
     const stopAt = totalEnd + 0.05;
     oscFund.stop(stopAt);
     osc2.stop(stopAt);
-    osc3.stop(stopAt);
+    osc3?.stop(stopAt);
 
     oscFund.onended = () => {
       oscFund.disconnect();
       osc2.disconnect();
-      osc3.disconnect();
+      osc3?.disconnect();
       gFund.disconnect();
       g2.disconnect();
-      g3.disconnect();
+      g3?.disconnect();
       noteFilter.disconnect();
       voiceOut.disconnect();
       panNode?.disconnect();

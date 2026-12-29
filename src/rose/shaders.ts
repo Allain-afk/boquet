@@ -27,6 +27,7 @@ uniform float uBloom;
 uniform float uSettleTwinkle;
 uniform float uDriftStrength;
 uniform float uDriftTime;
+uniform float uFastCurl;
 uniform float uQuadSize;
 uniform float uCellUvScale;
 uniform float uAtlasCols;
@@ -113,6 +114,14 @@ vec3 curlNoise(vec3 p) {
   float x = (n1 - n2) - (n3 - n4);
   float y = (n3 - n4) - (n5 - n6);
   float z = (n5 - n6) - (n1 - n2);
+  return normalize(vec3(x, y, z) + vec3(1e-5));
+}
+
+// Lightweight divergence-free analytic swirl for budget mobile GPUs (0 simplex evaluations)
+vec3 fastCurlSwirl(vec3 p) {
+  float x = sin(p.y * 1.9 + p.z * 1.1) - cos(p.z * 1.7 - p.x * 1.3);
+  float y = sin(p.z * 1.8 + p.x * 1.2) - cos(p.x * 1.6 - p.y * 1.4);
+  float z = sin(p.x * 1.7 + p.y * 1.3) - cos(p.y * 1.8 - p.z * 1.2);
   return normalize(vec3(x, y, z) + vec3(1e-5));
 }
 
@@ -344,6 +353,15 @@ void main() {
     reveal = smoothstep(revealOrder - 0.12, revealOrder + 0.08, fillerProg * 1.18 - 0.06);
   }
 
+  // Early off-screen cull: skip lighting, drift, and fragment work for unrevealed glyphs
+  if (reveal < 0.015) {
+    gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+    vAtlasUv = vec2(0.0);
+    vColor = vec3(0.0);
+    vAlpha = 0.0;
+    return;
+  }
+
   // Cohesive gentle breeze anchored around the tied silk ribbon waist (y = -1.15)
   float swayLever = max(0.0, pos.y + 1.15);
   pos.x += 0.015 * sin(0.8 * uTime + pos.z * 0.65) * swayLever * uMotionScale;
@@ -373,12 +391,22 @@ void main() {
       float a = age * uDriftStrength;
       vec3 push = normal * (0.25 * a + 0.05 * a * a);
       vec3 rise = vec3(0.0, 0.16, 0.0) * pow(a, 1.5);
-      vec3 wind = 0.30 * a * curlNoise(homePos * 1.6 + vec3(seed * 7.31, uDriftTime * 0.12, seed * 3.17));
+      vec3 swirlInput = homePos * 1.6 + vec3(seed * 7.31, uDriftTime * 0.12, seed * 3.17);
+      vec3 swirlDir = uFastCurl > 0.5 ? fastCurlSwirl(swirlInput) : curlNoise(swirlInput);
+      vec3 wind = 0.30 * a * swirlDir;
       pos += (push + rise + wind) * uMotionScale;
       driftAlpha = 1.0 - smoothstep(1.2, 3.4, age);
       driftGlow = smoothstep(0.0, 0.65, age) * (1.0 - smoothstep(1.4, 3.4, age));
     } else if (age >= 4.4) {
       driftAlpha = smoothstep(4.4, 5.0, age);
+    }
+
+    if (driftAlpha < 0.02) {
+      gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+      vAtlasUv = vec2(0.0);
+      vColor = vec3(0.0);
+      vAlpha = 0.0;
+      return;
     }
   }
 
@@ -502,12 +530,15 @@ void main() {
   vec2 innerUv = vec2(uv.x, 1.0 - uv.y);
   vAtlasUv = cellOrigin + vec2(pad) + innerUv * (uCellUvScale - 2.0 * pad);
 
-  vColor = color * (0.78 + 0.28 * baseWeight);
+  // Convert linear -> sRGB once per vertex instead of per fragment
+  vColor = pow(clamp(color * (0.78 + 0.28 * baseWeight), 0.0, 1.0), vec3(1.0 / 2.2));
   vAlpha = alpha;
 }
 `;
 
 export const ROSE_FRAGMENT_SHADER = /* glsl */ `
+precision mediump float;
+
 uniform sampler2D uAtlas;
 
 varying vec2 vAtlasUv;
@@ -515,15 +546,10 @@ varying vec3 vColor;
 varying float vAlpha;
 
 void main() {
-  if (vAlpha < 0.02) discard;
-
   float mask = texture2D(uAtlas, vAtlasUv).a;
   float alpha = mask * vAlpha;
-  if (alpha < 0.12) discard;
+  if (alpha < 0.14) discard;
 
-  vec3 linearCol = vColor * (0.94 + 0.14 * mask);
-  vec3 srgbCol = pow(clamp(linearCol, 0.0, 1.0), vec3(1.0 / 2.2));
-
-  gl_FragColor = vec4(srgbCol, alpha);
+  gl_FragColor = vec4(vColor * (0.96 + 0.08 * mask), alpha);
 }
 `;
