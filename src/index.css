@@ -1,0 +1,95 @@
+@import "tailwindcss";
+
+:root {
+  color-scheme: dark;
+  --font-mono: "JetBrains Mono", "SF Mono", Menlo, Consolas, monospace;
+  --bg-void: #050505;
+  --bg-vignette: #0b090a;
+  --petal-cream: #f6dce4;
+  --petal-blush: #d796aa;
+  --petal-mauve: #a65b71;
+  --petal-mid: #6d3448;
+  --petal-deep: #2b131c;
+  --leaf-celadon: #9bc2a3;
+  --leaf-sage: #4e7257;
+  --leaf-deep: #16221a;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    width: 100%;
+    height: 100vh;
+    height: 100dvh;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    background-color: var(--bg-void);
+    color: var(--petal-cream);
+    font-family: var(--font-mono);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    overscroll-behavior: none;
+  }
+
+  button {
+    font-family: inherit;
+  }
+
+  :where(button, a):focus-visible {
+    outline: 2px solid var(--petal-cream);
+    outline-offset: 3px;
+  }
+}
+
+.rose-backdrop {
+  background-color: var(--bg-void);
+  background-image: radial-gradient(
+    ellipse 62% 55% at 50% 42%,
+    #110c0e 0%,
+    #0b090a 38%,
+    #050505 82%
+  );
+}
+
+.rose-grain {
+  background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 256 256' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.88' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='1'/%3E%3C/svg%3E");
+  background-repeat: repeat;
+  background-size: 220px 220px;
+  opacity: 0.032;
+}
+
+@keyframes rosePulse {
+  0%, 100% {
+    opacity: 0.52;
+  }
+  50% {
+    opacity: 0.92;
+  }
+}
+
+.rose-pulse {
+  animation: rosePulse 3.6s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rose-pulse {
+    animation: none;
+    opacity: 0.85;
+  }
+}
+
+.code-scroll::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+
+.code-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.code-scroll::-webkit-scrollbar-thumb {
+  background: rgba(246, 220, 228, 0.16);
+  border-radius: 999px;
+}
